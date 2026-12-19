@@ -1,0 +1,536 @@
+name: 承德宣传片自动制作
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/video.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  make-video:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: 安装视频制作环境
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg fonts-noto-cjk
+          python3 -m venv film-env
+          film-env/bin/pip install pillow numpy edge-tts
+
+      - name: 自动生成承德宣传片
+        run: |
+          cat > make.py <<'PY'
+          import os
+          import math
+          import wave
+          import asyncio
+          import hashlib
+          import subprocess
+          import urllib.parse
+          from pathlib import Path
+
+          import numpy as np
+          import edge_tts
+          from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+          OUT = Path("output")
+          OUT.mkdir(exist_ok=True)
+
+          W, H = 1920, 1080
+          FPS = 25
+
+          def run(args):
+              subprocess.run(args, check=True)
+
+          def ff(args):
+              run(["ffmpeg", "-y", "-loglevel", "error"] + args)
+
+          def font(size):
+              path = subprocess.check_output(
+                  ["fc-match", "-f", "%{file}", "Noto Sans CJK SC"]
+              ).decode()
+              return ImageFont.truetype(path, size, index=2)
+
+          photos = [
+              "Chengde Mountain Resort 22674-Chengde (29827846817).jpg",
+              "Chengde Mountain Resort 22658-Chengde (30499380177).jpg",
+              "Chengde Mountain Resort 22681-Chengde (30429321647).jpg",
+              "Putuo Zongcheng Temple 22302-Chengde (45716066311).jpg",
+              "Putuo Zongcheng Temple 22169-Chengde (45665282532).jpg"
+          ]
+
+          movie = "2020年11月19日 实拍河北承德金山岭长城今冬首场降雪.webm"
+
+          def fetch(name, target):
+              filename = name.replace(" ", "_")
+              key = hashlib.md5(filename.encode()).hexdigest()
+              escaped = urllib.parse.quote(filename, safe="()")
+              url = (
+                  "https://upload.wikimedia.org/wikipedia/commons/"
+                  + key[0] + "/" + key[:2] + "/" + escaped
+              )
+
+              print("下载素材：", name, flush=True)
+
+              run([
+                  "curl", "-fL",
+                  "--retry", "3",
+                  "--retry-delay", "4",
+                  "--max-time", "120",
+                  "-A", "ChengdeFilm/1.0 (personal cultural presentation)",
+                  "-o", target, url
+              ])
+
+          print("开始获取真实照片", flush=True)
+
+          for i, name in enumerate(photos):
+              fetch(name, f"p{i}.jpg")
+
+              with Image.open(f"p{i}.jpg") as im:
+                  im = ImageOps.fit(
+                      im.convert("RGB"),
+                      (3840, 2160),
+                      method=Image.Resampling.LANCZOS
+                  )
+                  im.save(f"bg{i}.jpg", quality=96)
+
+          print("开始获取金山岭长城视频", flush=True)
+
+          fetch(movie, "wall.webm")
+
+          # 10个镜头，每个10秒
+          scenes = [
+              ("遇见承德",
+               "燕山深处，有一座被山水温柔环抱的城。它，就是承德。",
+               "v", 1),
+
+              ("皇家园林",
+               "走进避暑山庄，仿佛走进一幅徐徐展开的东方画卷。",
+               "p", 0),
+
+              ("湖光山色",
+               "湖光映照亭台，远山相拥碧水，江南的诗意在塞外流淌。",
+               "p", 1),
+
+              ("山庄雅韵",
+               "一步一景之间，是中国传统园林的智慧，也是古人寄情山水的浪漫。",
+               "p", 2),
+
+              ("古建风华",
+               "沿着历史的足迹，寻访普陀宗乘之庙，感受古老建筑的恢宏气度。",
+               "p", 3),
+
+              ("文化交融",
+               "红墙依山而建，金顶映照苍穹。不同民族的建筑艺术在这里交融。",
+               "p", 4),
+
+              ("长城壮歌",
+               "当冬雪落在金山岭长城，古老的城墙，蜿蜒于群山之间。",
+               "v", 12),
+
+              ("山河入画",
+               "千山披素，天地如画。每一块城砖，都在诉说岁月的故事。",
+               "v", 23),
+
+              ("山水有约",
+               "从皇家园林到巍峨长城，承德的美，藏在山水与历史之间。",
+               "v", 34),
+
+              ("承德欢迎您",
+               "总要来一次承德吧。一城山水，满目风华。河北承德，等你来遇见。",
+               "p", 0)
+          ]
+
+          def overlay(i, title, text):
+              im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+              d = ImageDraw.Draw(im)
+
+              for y in range(670, H):
+                  a = int(190*((y-670)/410)**1.5)
+                  d.line((0,y,W,y), fill=(4,14,20,a))
+
+              d.rounded_rectangle(
+                  (75,65,145,160),
+                  radius=8,
+                  fill=(171,43,36,235)
+              )
+
+              d.text(
+                  (110,111), "承\n德",
+                  font=font(32),
+                  anchor="mm",
+                  fill="white",
+                  spacing=3
+              )
+
+              d.text(
+                  (170,110),
+                  "CHENGDE  /  HEBEI",
+                  font=font(26),
+                  anchor="lm",
+                  fill="white",
+                  stroke_width=1,
+                  stroke_fill="black"
+              )
+
+              if i in [0,9]:
+                  d.text(
+                      (960,430), title,
+                      font=font(125),
+                      anchor="mm",
+                      fill="#FFE5AB",
+                      stroke_width=3,
+                      stroke_fill="#202522"
+                  )
+
+                  d.line(
+                      (630,540,1290,540),
+                      fill="#E3BD78",
+                      width=3
+                  )
+
+                  d.text(
+                      (960,605),
+                      "一 城 山 水   ·   满 目 风 华",
+                      font=font(42),
+                      anchor="mm",
+                      fill="white",
+                      stroke_width=2,
+                      stroke_fill="black"
+                  )
+
+              else:
+                  d.text(
+                      (108,690), title,
+                      font=font(86),
+                      fill="#F4D089",
+                      stroke_width=3,
+                      stroke_fill="#222222"
+                  )
+
+                  d.line(
+                      (110,811,459,811),
+                      fill="#E3BD78",
+                      width=4
+                  )
+
+              ft = font(43)
+              lines = []
+              line = ""
+
+              for char in text:
+                  if d.textlength(line+char, font=ft) > 1610:
+                      lines.append(line)
+                      line = char
+                  else:
+                      line += char
+
+              lines.append(line)
+
+              for j, line in enumerate(lines):
+                  d.text(
+                      (960,953-55*(len(lines)-1-j)),
+                      line,
+                      font=ft,
+                      fill="white",
+                      anchor="mm",
+                      stroke_width=3,
+                      stroke_fill="black"
+                  )
+
+              if i == 9:
+                  d.text(
+                      (960,1009),
+                      "摄影：xiquinhosilva / CC BY 2.0    视频：中国新闻网 / CC BY 3.0",
+                      font=font(23),
+                      anchor="mm",
+                      fill="white",
+                      stroke_width=1,
+                      stroke_fill="black"
+                  )
+
+                  d.text(
+                      (960,1045),
+                      "素材经剪辑、裁切及配乐处理，完整来源与授权信息见随附文件",
+                      font=font(20),
+                      anchor="mm",
+                      fill="white",
+                      stroke_width=1,
+                      stroke_fill="black"
+                  )
+
+              im.save(f"title{i}.png")
+
+          async def voice(i, text):
+              try:
+                  talk = edge_tts.Communicate(
+                      text,
+                      "zh-CN-YunxiNeural",
+                      rate="-3%",
+                      pitch="-3Hz"
+                  )
+
+                  await asyncio.wait_for(
+                      talk.save(f"voice{i}.mp3"),
+                      timeout=30
+                  )
+
+                  return True
+
+              except Exception as e:
+                  print("配音暂不可用：", e, flush=True)
+                  return False
+
+          def music():
+              print("生成背景音乐", flush=True)
+
+              sr = 44100
+              data = np.zeros(sr*100, dtype=np.float32)
+
+              melody = [
+                  293.66,329.63,392,440,
+                  587.33,440,392,329.63,
+                  293.66,392,440,587.33,
+                  659.25,587.33,440,392,
+                  329.63,293.66,220,293.66
+              ]
+
+              def note(start, freq, volume):
+                  a = int(start*sr)
+                  b = min(len(data), a+sr*4)
+
+                  if b <= a:
+                      return
+
+                  t = np.arange(b-a)/sr
+
+                  env = (1-np.exp(-35*t))*np.exp(-1.4*t)
+
+                  sound = (
+                      np.sin(2*np.pi*freq*t)
+                      +0.22*np.sin(4*np.pi*freq*t)
+                      +0.08*np.sin(6*np.pi*freq*t)
+                  )
+
+                  data[a:b] += (
+                      env*sound*volume
+                  ).astype(np.float32)
+
+              for k in range(125):
+                  f = melody[k%len(melody)]
+                  note(k*0.8, f, 0.16)
+
+                  if k%4 == 0:
+                      note(k*0.8, f/2, 0.10)
+
+                  if k%8 == 0:
+                      note(k*0.8, 146.83, 0.07)
+
+              delay = int(sr*0.28)
+              data[delay:] += data[:-delay].copy()*0.16
+
+              fade = sr*3
+              data[:fade] *= np.linspace(0,1,fade)
+              data[-fade:] *= np.linspace(1,0,fade)
+
+              with wave.open("music.wav","wb") as out:
+                  out.setnchannels(1)
+                  out.setsampwidth(2)
+                  out.setframerate(sr)
+                  out.writeframes(
+                      (np.clip(data,-1,1)*32767)
+                      .astype("<i2").tobytes()
+                  )
+
+          def render(i, kind, number, speak):
+              print(f"正在剪辑镜头 {i+1}/10", flush=True)
+
+              if kind == "p":
+                  args = ["-i",f"bg{number}.jpg"]
+
+                  zoom = (
+                      "1+0.085*on/250"
+                      if i%2 == 0 else
+                      "1.085-0.085*on/250"
+                  )
+
+                  vf = (
+                      f"[0:v]zoompan=z='{zoom}':"
+                      "x='iw/2-iw/zoom/2':"
+                      "y='ih/2-ih/zoom/2':"
+                      "d=250:s=1920x1080:fps=25,"
+                      "setsar=1[bg];"
+                  )
+
+              else:
+                  args = [
+                      "-ss",str(number),
+                      "-i","wall.webm"
+                  ]
+
+                  vf = (
+                      "[0:v]scale=1920:1080,"
+                      "fps=25,setsar=1,"
+                      "setpts=PTS-STARTPTS[bg];"
+                  )
+
+              args += ["-i",f"title{i}.png"]
+
+              vf += (
+                  "[bg][1:v]overlay=0:0:eof_action=repeat,"
+                  "fade=t=in:st=0:d=0.65,"
+                  "fade=t=out:st=9.35:d=0.65,"
+                  "format=yuv420p[v];"
+              )
+
+              if speak:
+                  args += ["-i",f"voice{i}.mp3"]
+
+                  raw = subprocess.check_output([
+                      "ffmpeg","-v","error",
+                      "-i",f"voice{i}.mp3",
+                      "-f","s16le",
+                      "-ac","1","-ar","24000","-"
+                  ])
+
+                  seconds = len(raw)/48000
+                  speed = max(1.0,seconds/8.8)
+
+                  vf += (
+                      f"[2:a]atempo={speed:.5f},"
+                      "adelay=550,apad,"
+                      "atrim=duration=10,"
+                      "aresample=44100[a]"
+                  )
+
+              else:
+                  args += [
+                      "-f","lavfi",
+                      "-i","anullsrc=r=44100:cl=mono"
+                  ]
+                  vf += "[2:a]atrim=duration=10[a]"
+
+              args += [
+                  "-filter_complex",vf,
+                  "-map","[v]",
+                  "-map","[a]",
+                  "-t","10",
+                  "-c:v","libx264",
+                  "-preset","veryfast",
+                  "-crf","19",
+                  "-r","25",
+                  "-pix_fmt","yuv420p",
+                  "-c:a","aac",
+                  "-ac","1",
+                  "-ar","44100",
+                  "-b:a","160k",
+                  f"scene{i}.mp4"
+              ]
+
+              ff(args)
+
+          async def main():
+              music()
+              missing = []
+
+              for i,(title,text,kind,number) in enumerate(scenes):
+                  overlay(i,title,text)
+                  speak = await voice(i,text)
+
+                  if not speak:
+                      missing.append(i+1)
+
+                  render(i,kind,number,speak)
+
+              with open("list.txt","w") as f:
+                  for i in range(10):
+                      f.write(f"file 'scene{i}.mp4'\n")
+
+              print("合成最终宣传片", flush=True)
+
+              ff([
+                  "-f","concat",
+                  "-safe","0",
+                  "-i","list.txt",
+                  "-i","music.wav",
+                  "-filter_complex",
+                  "[0:a]volume=1.0[v];"
+                  "[1:a]volume=0.40[m];"
+                  "[v][m]amix=inputs=2:duration=first:"
+                  "normalize=0,alimiter=limit=0.95[a]",
+                  "-map","0:v",
+                  "-map","[a]",
+                  "-c:v","copy",
+                  "-c:a","aac",
+                  "-b:a","192k",
+                  "-t","100",
+                  "-movflags","+faststart",
+                  "output/Chengde.mp4"
+              ])
+
+              with open(
+                  "output/素材来源与授权.txt",
+                  "w",encoding="utf-8"
+              ) as f:
+
+                  f.write("承德文旅个人展示宣传片\n\n")
+                  f.write("照片作者：xiquinhosilva\n")
+                  f.write("CC BY 2.0\n")
+                  f.write("https://creativecommons.org/licenses/by/2.0/\n\n")
+
+                  for name in photos:
+                      f.write(name+"\n")
+                      f.write(
+                          "https://commons.wikimedia.org/wiki/File:"
+                          +urllib.parse.quote(name.replace(" ","_"))
+                          +"\n\n"
+                      )
+
+                  f.write("视频作者：中国新闻网\n")
+                  f.write(movie+"\n")
+                  f.write("CC BY 3.0\n")
+                  f.write("https://creativecommons.org/licenses/by/3.0/\n")
+                  f.write(
+                      "https://commons.wikimedia.org/wiki/File:"
+                      +urllib.parse.quote(movie.replace(" ","_"))
+                      +"\n"
+                  )
+                  f.write("修改：剪辑、裁切、运镜、配音、配乐及字幕。\n")
+
+                  if missing:
+                      f.write("未成功生成旁白的镜头："+str(missing))
+
+              duration = float(subprocess.check_output([
+                  "ffprobe","-v","error",
+                  "-show_entries","format=duration",
+                  "-of","default=nw=1:nk=1",
+                  "output/Chengde.mp4"
+              ]))
+
+              if abs(duration-100) > 0.5:
+                  raise RuntimeError(f"视频时长异常：{duration}")
+
+              print("宣传片制作完成！")
+              print("实际时长：",duration)
+
+              if missing:
+                  print("以下镜头缺少旁白：",missing)
+
+          asyncio.run(main())
+          PY
+
+          film-env/bin/python make.py
+
+      - name: 上传生成好的宣传片
+        uses: actions/upload-artifact@v7
+        with:
+          name: Chengde-100s
+          path: output/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
